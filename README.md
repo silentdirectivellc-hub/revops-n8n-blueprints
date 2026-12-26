@@ -52,6 +52,6 @@ The **FlowNode RevOps 15-Workflow Commercial Pack** (`$79` one-time, never rebil
 - **Agency Client Onboarding Preflight (Gov + DMARC + AEO)** — Run a unified 3-pillar onboarding audit for every new agency client: VerifyGov license standing, DMARC/SPF email deliverability, and AEOPulse AI-search citation readiness, then compile a Markdown kickoff brief.
 - **Nightly Client Portfolio Health Digest (DMARC + AEO)** — Audit a portfolio of agency client domains every morning across DMARC deliverability and AI-search AEO readiness, aggregate red-flag regressions into a single clean executive digest, and post to Slack and Telegram.
 
-**Get the Full 15-Workflow Pack ($79 one-time):** https://verify.deltaopsgroup.com/?sku=qc_18_flownode_15pack_79&source=flownode_github#pricing
+**Get the Full 15-Workflow Pack ($79 one-time):** [Instant Silent Directive LLC B2B Checkout — $79 One-Time](https://buy.stripe.com/28EaEZalQetY8Yx9QTffy1p) (`https://buy.stripe.com/28EaEZalQetY8Yx9QTffy1p`)
 
 Questions or custom agency blueprints: `silentdirectivellc@gmail.com`
