@@ -1,0 +1,285 @@
+{
+  "id": "0f1d210d-3e53-45d9-acc6-353079e32777",
+  "name": "FlowNode 03 — Live DMARC / SPF / DKIM Deliverability Grader",
+  "nodes": [
+    {
+      "id": "9cb3b31a-8e56-4e9e-abd9-6bad80a94716",
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -140
+      ],
+      "parameters": {
+        "content": "## FlowNode 03 — Live DMARC/SPF Deliverability Grader\n1. Calls live `https://sites.silentdirectivellc.com/dmarc/api/audit?domain=...` with zero API key required (5 free checks/day/IP).\n2. Set `SLACK_WEBHOOK_URL` to receive alerts whenever a domain scores under 75, exceeds 10 SPF lookups, or hits a DNSBL.\n3. Ideal pre-flight check before launching outbound campaigns or onboarding agency clients.",
+        "height": 220,
+        "width": 520,
+        "color": 4
+      }
+    },
+    {
+      "id": "60863ccb-7a8a-49a3-aa0b-2bba986104a1",
+      "name": "Domain Audit Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        220
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flownode/dmarc-grade",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "3ba3c00c-1363-4723-a5c9-02bfb0a951e1"
+    },
+    {
+      "id": "f2ef50bd-334f-46e1-aed1-bbf9cfa13caa",
+      "name": "Clean Domain Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const b = $input.first().json.body || $input.first().json || {};\nlet dom = String(b.domain || b.email || '').trim().toLowerCase();\nif (dom.includes('@')) dom = dom.split('@').pop();\ndom = dom.replace(/^https?:\\/\\//, '').split('/')[0].replace(/^www\\./, '');\nreturn [{ json: { domain: dom } }];"
+      }
+    },
+    {
+      "id": "6d9bd624-7c71-40bb-a230-3894482b3a8e",
+      "name": "Call DMARC Stack Audit API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        220
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://sites.silentdirectivellc.com/dmarc/api/audit",
+        "options": {
+          "timeout": 12000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "domain",
+              "value": "={{ $json.domain }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "738e6374-0207-4cd5-ab43-02c00cc22824",
+      "name": "Assess Deliverability Risk",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $input.first().json || {};\nconst score = Number(d.deliverabilityScore ?? 0);\nconst risky = score < 75 || Boolean(d.spfExceeds10Lookups) || Boolean(d.dnsblListed) || Boolean(d.hasDmarcGap);\nreturn [{\n  json: {\n    domain: d.domain,\n    score,\n    grade: d.deliverabilityGrade || 'F',\n    mailProvider: d.mailProvider || 'Unknown',\n    spfStatus: d.spfStatus || 'MISSING',\n    spfLookupCount: d.spfLookupCount ?? 0,\n    spfExceeds10Lookups: Boolean(d.spfExceeds10Lookups),\n    dkimDetected: Boolean(d.dkimDetected),\n    dmarcPolicy: d.dmarcPolicy || 'NONE',\n    dnsblListed: Boolean(d.dnsblListed),\n    needsRemediation: risky,\n    dnsFixRecords: d.dnsFixRecords || [],\n  },\n}];"
+      }
+    },
+    {
+      "id": "e83833a3-643b-4cfe-a775-d2b1806782e8",
+      "name": "Needs DNS Fix?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "905c10fa-8e72-4e87-a3eb-ef39079e01da",
+              "leftValue": "={{ $json.needsRemediation }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "e42fa6af-b504-4adc-a1b1-0fc75788a2f2",
+      "name": "Slack Deliverability Warning",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "options": {
+          "timeout": 12000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: `[DMARC Alert] ${$json.domain} scored ${$json.score}/100 (${$json.grade}) | SPF lookups=${$json.spfLookupCount} | DMARC=${$json.dmarcPolicy} | DNSBL=${$json.dnsblListed}` }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "14a7ca4f-015f-4c76-ad81-22cf2798ffd4",
+      "name": "Return Deliverability Report",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Assess Deliverability Risk').first().json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Domain Audit Webhook": {
+      "main": [
+        [
+          {
+            "node": "Clean Domain Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean Domain Input": {
+      "main": [
+        [
+          {
+            "node": "Call DMARC Stack Audit API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call DMARC Stack Audit API": {
+      "main": [
+        [
+          {
+            "node": "Assess Deliverability Risk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assess Deliverability Risk": {
+      "main": [
+        [
+          {
+            "node": "Needs DNS Fix?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs DNS Fix?": {
+      "main": [
+        [
+          {
+            "node": "Slack Deliverability Warning",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Deliverability Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Deliverability Warning": {
+      "main": [
+        [
+          {
+            "node": "Return Deliverability Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "f4b796b0-d9fc-41d1-a119-7e918aec3d5f",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "flownode-revops-pack-v1"
+  },
+  "tags": [
+    {
+      "id": "83cf9d01-717e-4ca4-ab6e-deee4dc48f47",
+      "name": "flownode"
+    },
+    {
+      "id": "edcf1526-3cd2-423d-a7db-41f7ac5f6f9f",
+      "name": "deliverability"
+    },
+    {
+      "id": "59abbe34-7578-412c-a31f-1354c9e3ead1",
+      "name": "dmarc"
+    },
+    {
+      "id": "d8e50c83-8a40-40af-a702-d6e79551bf8b",
+      "name": "spf"
+    },
+    {
+      "id": "ff00c4bf-1d9c-4ece-a98b-0b92e73f0ee4",
+      "name": "outbound"
+    },
+    {
+      "id": "f472b707-eca2-4ac4-a633-f8774618c362",
+      "name": "starter"
+    }
+  ]
+}

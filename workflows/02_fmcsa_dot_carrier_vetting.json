@@ -1,0 +1,323 @@
+{
+  "id": "a6db0477-74f8-4cbf-ae07-1d28abb9f094",
+  "name": "FlowNode 02 — Live FMCSA USDOT Carrier Compliance Vetting",
+  "nodes": [
+    {
+      "id": "13367e32-ec01-4e5a-aa81-e598f1964a11",
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -140
+      ],
+      "parameters": {
+        "content": "## FlowNode 02 — FMCSA USDOT Carrier Vetting\n1. Set `VERIFYGOV_API_KEY` and `DISCORD_WEBHOOK_URL` in n8n Environment Variables.\n2. POST `{ dot_number, legal_name, state }` from your TMS, onboarding form, or broker CRM.\n3. Blocks carriers with Out-Of-Service or inactive USDOT status before load dispatch.",
+        "height": 220,
+        "width": 520,
+        "color": 4
+      }
+    },
+    {
+      "id": "a77dd4ba-963d-4133-a4cd-6b7be36bf3dd",
+      "name": "Carrier Onboarding Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        220
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flownode/fmcsa-vet",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "3c16ee8d-9ae5-4fa1-a95a-b6f24e3edd28"
+    },
+    {
+      "id": "d5b2eed4-6d58-404b-a550-7c7f6c6f967d",
+      "name": "Sanitize DOT Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const b = $input.first().json.body || $input.first().json || {};\nconst dot = String(b.dot_number || '').replace(/[^0-9]/g, '');\nconst legal = String(b.legal_name || '').trim();\nconst state = String(b.state || '').trim().toUpperCase().slice(0, 2);\nreturn [{ json: { dot_number: dot, legal_name: legal, state } }];"
+      }
+    },
+    {
+      "id": "ad1232d3-2e35-4399-a204-b85ade65a346",
+      "name": "VerifyGov FMCSA Query",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        220
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.deltaopsgroup.com/v1/fmcsa/carrier",
+        "options": {
+          "timeout": 12000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "dot_number",
+              "value": "={{ $json.dot_number }}"
+            },
+            {
+              "name": "legal_name",
+              "value": "={{ $json.legal_name }}"
+            },
+            {
+              "name": "state",
+              "value": "={{ $json.state }}"
+            },
+            {
+              "name": "live",
+              "value": "true"
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.VERIFYGOV_API_KEY || '' }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "1f21f130-318b-471b-a6f6-962cdaab77dd",
+      "name": "Score Carrier Safety",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const req = $('Sanitize DOT Input').first().json;\nconst body = $input.first().json || {};\nconst rows = Array.isArray(body.results) ? body.results : (Array.isArray(body.carriers) ? body.carriers : (body.carrier ? [body.carrier] : []));\nconst c = rows[0] || {};\nconst allowed = String(c.allowed_to_operate || c.status || '').toUpperCase();\nconst oos = Boolean(c.out_of_service || c.oos_date);\nconst pass = !oos && (allowed === 'Y' || allowed.includes('ACTIVE') || allowed.includes('AUTHORIZED'));\nreturn [{\n  json: {\n    carrierCleared: pass,\n    dotNumber: c.dot_number || req.dot_number,\n    legalName: c.legal_name || req.legal_name,\n    state: c.phy_state || c.state || req.state,\n    allowedToOperate: allowed || 'UNKNOWN',\n    outOfService: oos,\n    safetyRating: c.safety_rating || 'UNRATED',\n    officialFmcsaUrl: c.verification_url || (c.dot_number ? `https://safer.fmcsa.dot.gov/query.asp?searchtype=ANY&query_type=queryCarrierSnapshot&query_param=USDOT&query_string=${c.dot_number}` : ''),\n  },\n}];"
+      }
+    },
+    {
+      "id": "f01587e6-459c-4aa6-ad96-79ff92a1feac",
+      "name": "Carrier Cleared?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "e87651da-7b8b-447c-a684-699428158e24",
+              "leftValue": "={{ $json.carrierCleared }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "41bd7b0b-c691-4cf1-a3fb-53125ec91508",
+      "name": "Return Cleared Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1420,
+        120
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "0c7030e2-300c-403d-a339-fafb825337fe",
+      "name": "Discord Dispatch Hold Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        340
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DISCORD_WEBHOOK_URL }}",
+        "options": {
+          "timeout": 12000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: `**FMCSA Hold**: DOT ${$json.dotNumber} (${$json.legalName}) status=${$json.allowedToOperate} OOS=${$json.outOfService} — ${$json.officialFmcsaUrl}` }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "629630ff-b4a4-4b05-ac56-d66f0b8e476d",
+      "name": "Return Hold Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1680,
+        340
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Score Carrier Safety').first().json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Carrier Onboarding Webhook": {
+      "main": [
+        [
+          {
+            "node": "Sanitize DOT Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize DOT Input": {
+      "main": [
+        [
+          {
+            "node": "VerifyGov FMCSA Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VerifyGov FMCSA Query": {
+      "main": [
+        [
+          {
+            "node": "Score Carrier Safety",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Carrier Safety": {
+      "main": [
+        [
+          {
+            "node": "Carrier Cleared?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carrier Cleared?": {
+      "main": [
+        [
+          {
+            "node": "Return Cleared Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discord Dispatch Hold Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord Dispatch Hold Alert": {
+      "main": [
+        [
+          {
+            "node": "Return Hold Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "e3acac31-e6cf-4e53-a0e1-ef4a4ff26588",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "flownode-revops-pack-v1"
+  },
+  "tags": [
+    {
+      "id": "83cf9d01-717e-4ca4-ab6e-deee4dc48f47",
+      "name": "flownode"
+    },
+    {
+      "id": "c5575a3d-591f-4e28-a771-38a1af2dc03b",
+      "name": "fmcsa"
+    },
+    {
+      "id": "2d5fe1bf-40a1-49dd-ac5c-c17a8bf2575e",
+      "name": "logistics"
+    },
+    {
+      "id": "0e1c66fb-90b7-4775-a0f8-5c646357e437",
+      "name": "compliance"
+    },
+    {
+      "id": "f472b707-eca2-4ac4-a633-f8774618c362",
+      "name": "starter"
+    }
+  ]
+}

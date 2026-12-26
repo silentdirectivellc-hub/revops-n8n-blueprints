@@ -1,0 +1,351 @@
+{
+  "id": "45d5718b-216c-43bb-a7b9-1786511d59d7",
+  "name": "FlowNode 01 — Live .gov Contractor License Verifier & CRM Enricher",
+  "nodes": [
+    {
+      "id": "65d31e97-17dc-48c9-add8-2d9c3fd71f90",
+      "name": "Setup Notes",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -140
+      ],
+      "parameters": {
+        "content": "## FlowNode 01 — .gov Contractor License Verifier\n1. Set `VERIFYGOV_API_KEY` (optional for free tier, required for bulk), `HUBSPOT_ACCESS_TOKEN`, and `SLACK_WEBHOOK_URL` in n8n Environment Variables.\n2. POST JSON `{ state, license_number, business_name, hubspot_company_id }` to the webhook.\n3. Every matched record returns the official state `.gov` verification link.",
+        "height": 220,
+        "width": 520,
+        "color": 4
+      }
+    },
+    {
+      "id": "c62d7cfc-7f1d-453b-aa40-f15b47a96d53",
+      "name": "Inbound Contractor Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        180,
+        220
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "flownode/contractor-verify",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "85f7cc97-8fe1-4f72-a3ed-645552e525c5"
+    },
+    {
+      "id": "73d5f1ff-5257-4f67-abb8-f90b68fd7b28",
+      "name": "Normalize License Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const out = [];\nfor (const item of $input.all()) {\n  const b = item.json.body || item.json || {};\n  const state = String(b.state || '').trim().toUpperCase().slice(0, 2);\n  const license = String(b.license_number || '').trim();\n  const business = String(b.business_name || '').trim();\n  const city = String(b.city || '').trim();\n  out.push({\n    json: {\n      state,\n      license_number: license,\n      business_name: business,\n      city,\n      hubspot_company_id: String(b.hubspot_company_id || '').trim(),\n    },\n  });\n}\nreturn out;"
+      }
+    },
+    {
+      "id": "b7efa3f7-cac9-4b34-a85c-8189c22438cb",
+      "name": "VerifyGov Contractor Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        220
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.deltaopsgroup.com/v1/contractor/verify",
+        "options": {
+          "timeout": 12000
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "={{ $json.state }}"
+            },
+            {
+              "name": "license_number",
+              "value": "={{ $json.license_number }}"
+            },
+            {
+              "name": "business_name",
+              "value": "={{ $json.business_name }}"
+            },
+            {
+              "name": "city",
+              "value": "={{ $json.city }}"
+            },
+            {
+              "name": "limit",
+              "value": "5"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.VERIFYGOV_API_KEY || '' }}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "956a1dc8-780f-42fa-adb9-0d6f75755168",
+      "name": "Evaluate License Standing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        220
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const reqMeta = $('Normalize License Payload').first().json;\nconst res = $input.first().json || {};\nconst rows = Array.isArray(res.results) ? res.results : (Array.isArray(res.records) ? res.records : []);\nconst top = rows[0] || {};\nconst statusRaw = String(top.status || top.license_status || 'UNVERIFIED').toUpperCase();\nconst isActive = statusRaw.includes('ACTIVE') || statusRaw.includes('CURRENT') || statusRaw.includes('VALID');\nreturn [{\n  json: {\n    verified: isActive,\n    matchCount: rows.length,\n    state: top.state || reqMeta.state,\n    licenseNumber: top.license_number || reqMeta.license_number,\n    businessName: top.business_name || reqMeta.business_name,\n    status: statusRaw,\n    officialGovUrl: top.verification_url || top.source_url || '',\n    hubspotCompanyId: reqMeta.hubspot_company_id,\n    checkedAtUtc: new Date().toISOString(),\n  },\n}];"
+      }
+    },
+    {
+      "id": "a23e0547-de78-44fa-aa04-19f6495265c1",
+      "name": "License Active?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        220
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d1a62d2d-eea9-47f2-ab6e-6af63e0e96ac",
+              "leftValue": "={{ $json.verified }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "503754e5-b2df-4120-a24b-ad477fcc6c03",
+      "name": "Update HubSpot Company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        120
+      ],
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://api.hubapi.com/crm/v3/objects/companies/{{ $json.hubspotCompanyId || '0' }}",
+        "options": {
+          "timeout": 12000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.HUBSPOT_ACCESS_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ properties: { gov_license_status: $json.status, gov_license_number: $json.licenseNumber, gov_verification_url: $json.officialGovUrl } }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "a1af676e-c49b-4970-a280-e15b410b07b6",
+      "name": "Slack Compliance Review Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1400,
+        340
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "options": {
+          "timeout": 12000
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: `[FlowNode Compliance] Contractor review needed: ${$json.businessName || $json.licenseNumber} (${$json.state}) status=${$json.status}` }) }}"
+      },
+      "continueOnFail": true
+    },
+    {
+      "id": "3a15b0b4-8d21-425f-aebe-dda992132f6b",
+      "name": "Respond Verification JSON",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1660,
+        220
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Evaluate License Standing').first().json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Inbound Contractor Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize License Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize License Payload": {
+      "main": [
+        [
+          {
+            "node": "VerifyGov Contractor Lookup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "VerifyGov Contractor Lookup": {
+      "main": [
+        [
+          {
+            "node": "Evaluate License Standing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate License Standing": {
+      "main": [
+        [
+          {
+            "node": "License Active?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "License Active?": {
+      "main": [
+        [
+          {
+            "node": "Update HubSpot Company",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Compliance Review Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update HubSpot Company": {
+      "main": [
+        [
+          {
+            "node": "Respond Verification JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Compliance Review Alert": {
+      "main": [
+        [
+          {
+            "node": "Respond Verification JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "bb0ae555-5b08-4620-a154-3550b44cf32b",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "flownode-revops-pack-v1"
+  },
+  "tags": [
+    {
+      "id": "83cf9d01-717e-4ca4-ab6e-deee4dc48f47",
+      "name": "flownode"
+    },
+    {
+      "id": "0e1c66fb-90b7-4775-a0f8-5c646357e437",
+      "name": "compliance"
+    },
+    {
+      "id": "faa82bd7-20ae-459b-a275-903f517ee256",
+      "name": "gov-data"
+    },
+    {
+      "id": "3c9749b6-fc24-48ca-abb9-687a1f3fdf6a",
+      "name": "revops"
+    },
+    {
+      "id": "f472b707-eca2-4ac4-a633-f8774618c362",
+      "name": "starter"
+    }
+  ]
+}
